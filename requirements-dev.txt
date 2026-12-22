@@ -1,0 +1,4 @@
+# What you need to run the tests and to build the .exe, on top of what the app itself needs.
+-r requirements.txt
+pytest==9.2.0
+pyinstaller==6.22.3

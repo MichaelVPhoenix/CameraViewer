@@ -2,12 +2,13 @@
 # Redistribution, modification, or commercial use without
 # explicit permission is strictly prohibited.
 
+import os
 import sys
 import cv2
 from PyQt5.QtWidgets import QApplication, QMainWindow, QVBoxLayout, QHBoxLayout, QWidget, QPushButton, QLabel, \
     QComboBox, QMessageBox, QCheckBox, QShortcut
-from PyQt5.QtCore import QTimer, Qt
-from PyQt5.QtGui import QImage, QPixmap, QKeySequence
+from PyQt5.QtCore import QEvent, QRect, QTimer, Qt
+from PyQt5.QtGui import QCursor, QImage, QPixmap, QKeySequence
 from datetime import datetime
 
 
@@ -25,12 +26,19 @@ class CameraViewer(QMainWindow):
         self.is_fullscreen = False
         self.current_frame = None
         self.normal_geometry = None
+        self.was_maximized = False
         self._hidden_widgets = []
 
         # Mouse tracking for fullscreen mode
         self.mouse_timer = QTimer()
         self.mouse_timer.timeout.connect(self.hide_controls_in_fullscreen)
         self.mouse_hide_delay = 3000  # 3 seconds
+
+        # Brings the window back when its monitor was unplugged
+        self.monitor_timer = QTimer()
+        self.monitor_timer.setSingleShot(True)
+        self.monitor_timer.timeout.connect(self.return_to_a_monitor)
+        QApplication.instance().screenRemoved.connect(self.check_monitor_soon)
 
         # --- UI Elements (declare all here, configure later) ---
         # Camera selection
@@ -93,15 +101,17 @@ class CameraViewer(QMainWindow):
         main_layout.addLayout(camera_layout)
 
         # --- Video display ---
-        self.video_label.setStyleSheet("border: 2px solid gray; background-color: black;")
+        self.video_label.setStyleSheet("border: 2px solid gray; background-color: black; color: white;")
         self.video_label.setAlignment(Qt.AlignCenter)
         self.video_label.setText("No camera connected")
         self.video_label.setMinimumSize(640, 480)
-        main_layout.addWidget(self.video_label)
+        main_layout.addWidget(self.video_label, 1)  # stretch: the video gets all the spare room
 
         # --- Flip controls ---
         flip_layout = QHBoxLayout()
+        self.flip_h_checkbox.setEnabled(False)
         flip_layout.addWidget(self.flip_h_checkbox)
+        self.flip_v_checkbox.setEnabled(False)
         flip_layout.addWidget(self.flip_v_checkbox)
         flip_layout.addStretch()
         main_layout.addLayout(flip_layout)
@@ -155,15 +165,16 @@ class CameraViewer(QMainWindow):
         self.fullscreen_shortcut.activated.connect(self.toggle_fullscreen)
 
         self.flip_h_shortcut = QShortcut(QKeySequence("Ctrl+H"), self)
-        self.flip_h_shortcut.activated.connect(
-            lambda: self.flip_h_checkbox.setChecked(not self.flip_h_checkbox.isChecked()))
+        self.flip_h_shortcut.activated.connect(self.flip_h_checkbox.click)
 
         self.flip_v_shortcut = QShortcut(QKeySequence("Ctrl+V"), self)
-        self.flip_v_shortcut.activated.connect(
-            lambda: self.flip_v_checkbox.setChecked(not self.flip_v_checkbox.isChecked()))
+        self.flip_v_shortcut.activated.connect(self.flip_v_checkbox.click)
 
         self.escape_shortcut = QShortcut(QKeySequence(Qt.Key_Escape), self)
         self.escape_shortcut.activated.connect(self.exit_fullscreen)
+
+        for shortcut in self.findChildren(QShortcut):
+            shortcut.setAutoRepeat(False)  # holding a key down counts as one press
 
     def find_cameras(self):
         self.camera_combo.clear()
@@ -183,6 +194,8 @@ class CameraViewer(QMainWindow):
             self.status_label.setText("No cameras detected")
 
     def connect_camera(self):
+        if self.camera:  # Ctrl+O also works while the button is greyed out
+            return
         if self.camera_combo.count() == 0 or self.camera_combo.currentText() == "No cameras found":
             QMessageBox.warning(self, "Warning", "No cameras available!")
             return
@@ -203,6 +216,7 @@ class CameraViewer(QMainWindow):
         self.save_btn.setEnabled(True)
         self.fullscreen_btn.setEnabled(True)
         self.camera_combo.setEnabled(False)
+        self.refresh_btn.setEnabled(False)
         self.flip_h_checkbox.setEnabled(True)
         self.flip_v_checkbox.setEnabled(True)
         self.status_label.setText(f"Connected to {camera_text}")
@@ -220,14 +234,15 @@ class CameraViewer(QMainWindow):
         self.save_btn.setEnabled(False)
         self.fullscreen_btn.setEnabled(False)
         self.camera_combo.setEnabled(True)
+        self.refresh_btn.setEnabled(True)
         self.flip_h_checkbox.setEnabled(False)
         self.flip_v_checkbox.setEnabled(False)
         self.video_label.setText("No camera connected")
-        self.video_label.setPixmap(QPixmap())
         self.status_label.setText("Disconnected from camera")
         self.is_frozen = False
         self.frozen_frame = None
-        self.freeze_btn.setText("Freeze")
+        self.current_frame = None
+        self.set_freeze_label("Freeze (Space)")
 
     def update_frame(self):
         if not self.camera or not self.camera.isOpened():
@@ -258,7 +273,7 @@ class CameraViewer(QMainWindow):
         h, w, ch = rgb_frame.shape
         bytes_per_line = ch * w
         qt_image = QImage(rgb_frame.data, w, h, bytes_per_line, QImage.Format_RGB888).copy()
-        label_size = self.video_label.size()
+        label_size = self.video_label.contentsRect().size()  # without the border
         scaled_pixmap = QPixmap.fromImage(qt_image).scaled(
             label_size, Qt.KeepAspectRatio, Qt.SmoothTransformation
         )
@@ -275,37 +290,56 @@ class CameraViewer(QMainWindow):
 
     def toggle_flip_horizontal(self, checked):
         self.flip_horizontal = checked
+        if self.is_frozen:
+            self.frozen_frame = cv2.flip(self.frozen_frame, 1)
+        if self.current_frame is not None:
+            self.current_frame = cv2.flip(self.current_frame, 1)
 
     def toggle_flip_vertical(self, checked):
         self.flip_vertical = checked
+        if self.is_frozen:
+            self.frozen_frame = cv2.flip(self.frozen_frame, 0)
+        if self.current_frame is not None:
+            self.current_frame = cv2.flip(self.current_frame, 0)
 
     def toggle_freeze(self):
-        if not hasattr(self, 'current_frame'):
+        if self.current_frame is None:
             return
         self.timer.stop()  # prevent collisions
         if not self.is_frozen:
             self.frozen_frame = self.current_frame.copy()
             self.is_frozen = True
-            self.freeze_btn.setText("Unfreeze (Space)")
+            self.set_freeze_label("Unfreeze (Space)")
             self.status_label.setText("Image frozen - click Unfreeze to resume")
         else:
             self.is_frozen = False
             self.frozen_frame = None
-            self.freeze_btn.setText("Freeze (Space)")
+            self.set_freeze_label("Freeze (Space)")
             camera_text = self.camera_combo.currentText()
             self.status_label.setText(f"Connected to {camera_text} - live view")
         self.timer.start(33)
 
+    def set_freeze_label(self, text):
+        self.freeze_btn.setText(text)
+        if hasattr(self, 'fullscreen_overlay'):
+            self.overlay_freeze_btn.setText(text)
+            self.fullscreen_overlay.adjustSize()
+            self.position_overlay()
+
     def save_frame(self):
         if self.is_frozen and self.frozen_frame is not None:
             frame_to_save = self.frozen_frame
-        elif hasattr(self, 'current_frame'):
+        elif self.current_frame is not None:
             frame_to_save = self.current_frame
         else:
             QMessageBox.warning(self, "Warning", "No frame to save!")
             return
         timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
         filename = f"camera_frame_{timestamp}.jpg"
+        number = 2
+        while os.path.exists(filename):  # more than one picture in the same second
+            filename = f"camera_frame_{timestamp}_{number}.jpg"
+            number += 1
         success = cv2.imwrite(filename, frame_to_save)
         if success:
             rgb_frame = cv2.cvtColor(frame_to_save, cv2.COLOR_BGR2RGB)
@@ -326,21 +360,27 @@ class CameraViewer(QMainWindow):
             self.exit_fullscreen()
 
     def enter_fullscreen(self):
-        if not hasattr(self, 'current_frame') and not self.is_frozen:
+        if not self.camera:
             QMessageBox.information(self, "Info", "Connect to a camera first to use fullscreen mode.")
             return
         if self.is_fullscreen:
             return
         self.is_fullscreen = True
         self.normal_geometry = self.geometry()
+        self.was_maximized = self.isMaximized()
         self._hidden_widgets = []
+        self.menuBar().hide()
         self.showFullScreen()
         for widget in self.centralWidget().findChildren(QWidget, options=Qt.FindDirectChildrenOnly):
             if widget is not self.video_label and widget.isVisible():
                 self._hidden_widgets.append(widget)
                 widget.hide()
-        self.video_label.setStyleSheet("border: none; background-color: black;")
+        self.video_label.setStyleSheet("border: none; background-color: black; color: white;")
+        self.normal_margins = self.centralWidget().layout().contentsMargins()
+        self.centralWidget().layout().setContentsMargins(0, 0, 0, 0)
+        # Mouse moves travel from the video up to the window, so everything in between has to pass them on
         self.setMouseTracking(True)
+        self.centralWidget().setMouseTracking(True)
         self.video_label.setMouseTracking(True)
         self.create_fullscreen_overlay()
         self.setCursor(Qt.ArrowCursor)
@@ -361,10 +401,15 @@ class CameraViewer(QMainWindow):
             for w in self._hidden_widgets:
                 w.show()
             self._hidden_widgets = []
-        self.video_label.setStyleSheet("border: 2px solid gray; background-color: black;")
-        self.showNormal()
-        if hasattr(self, 'normal_geometry'):
+        self.video_label.setStyleSheet("border: 2px solid gray; background-color: black; color: white;")
+        self.centralWidget().layout().setContentsMargins(self.normal_margins)
+        self.menuBar().show()
+        if self.was_maximized:
+            self.showMaximized()
+        else:
+            self.showNormal()
             self.setGeometry(self.normal_geometry)
+            self.return_to_a_monitor()  # the old place may be on a monitor that is gone
 
     def create_fullscreen_overlay(self):
         parent = self.centralWidget()
@@ -389,22 +434,22 @@ class CameraViewer(QMainWindow):
             }
         """)
         layout = QHBoxLayout(self.fullscreen_overlay)
-        btn = QPushButton("Freeze (Space)", self.fullscreen_overlay)
-        btn.clicked.connect(self.toggle_freeze)
-        layout.addWidget(btn)
+        self.overlay_freeze_btn = QPushButton(self.freeze_btn.text(), self.fullscreen_overlay)
+        self.overlay_freeze_btn.clicked.connect(self.toggle_freeze)
+        layout.addWidget(self.overlay_freeze_btn)
         btn = QPushButton("Save (Ctrl+S)", self.fullscreen_overlay)
         btn.clicked.connect(self.save_frame)
         layout.addWidget(btn)
         btn = QPushButton("Flip H (Ctrl+H)", self.fullscreen_overlay)
-        btn.clicked.connect(lambda: self.flip_h_checkbox.setChecked(not self.flip_h_checkbox.isChecked()))
+        btn.clicked.connect(self.flip_h_checkbox.click)
         layout.addWidget(btn)
         btn = QPushButton("Flip V (Ctrl+V)", self.fullscreen_overlay)
-        btn.clicked.connect(lambda: self.flip_v_checkbox.setChecked(not self.flip_v_checkbox.isChecked()))
+        btn.clicked.connect(self.flip_v_checkbox.click)
         layout.addWidget(btn)
         btn = QPushButton("Exit (Esc)", self.fullscreen_overlay)
         btn.clicked.connect(self.exit_fullscreen)
         layout.addWidget(btn)
-        self.fullscreen_overlay.resize(500, 60)
+        self.fullscreen_overlay.adjustSize()
         self.position_overlay()
         self.fullscreen_overlay.show()
 
@@ -419,6 +464,10 @@ class CameraViewer(QMainWindow):
 
     def hide_controls_in_fullscreen(self):
         if self.is_fullscreen and hasattr(self, 'fullscreen_overlay'):
+            # Not underMouse(): it can stay true after the mouse has left, and the controls would never fade
+            mouse = self.fullscreen_overlay.mapFromGlobal(QCursor.pos())
+            if self.fullscreen_overlay.rect().contains(mouse):
+                return  # the user may be about to click; the timer asks again
             self.fullscreen_overlay.hide()
             self.setCursor(Qt.BlankCursor)
 
@@ -436,6 +485,44 @@ class CameraViewer(QMainWindow):
         if self.is_fullscreen and hasattr(self, 'fullscreen_overlay'):
             self.position_overlay()
         super().resizeEvent(event)
+
+    def changeEvent(self, event):
+        # Clicking the app in the taskbar only puts it back where it was, even if that monitor is gone
+        if event.type() in (QEvent.ActivationChange, QEvent.WindowStateChange):
+            self.check_monitor_soon()
+        super().changeEvent(event)
+
+    def check_monitor_soon(self):
+        self.monitor_timer.start(300)  # Windows moves some windows by itself, so let it finish first
+
+    def return_to_a_monitor(self):
+        """Bring the window back if it is where no monitor is any more, and an open message box too."""
+        screen = QApplication.screenAt(self.geometry().center()) or QApplication.primaryScreen()
+        if not screen or self.isMinimized():
+            return
+        area = screen.availableGeometry()
+        if self.is_fullscreen:
+            if not self.isFullScreen():
+                self.showFullScreen()  # Qt forgets it when the window is restored where no monitor is
+            self.windowHandle().setGeometry(screen.geometry())
+        elif not self.can_be_grabbed(self):
+            maximized = self.isMaximized()
+            self.showNormal()  # if it moved while maximized, Qt would take it for a normal window, but Windows would not
+            borders = self.frameGeometry().size() - self.size()
+            self.resize(self.size().boundedTo(area.size() - borders))
+            self.move(area.topLeft())
+            if maximized:
+                self.showMaximized()
+        box = QApplication.activeModalWidget()
+        if box and not self.can_be_grabbed(box):  # until it is closed, the app does not react to anything
+            box.move(area.center() - box.rect().center())
+
+    @staticmethod
+    def can_be_grabbed(window):
+        """Is enough of the title bar on a monitor to see the window and move it with the mouse?"""
+        frame = window.frameGeometry()
+        title_bar = QRect(frame.left() + 50, frame.top(), frame.width() - 100, window.geometry().top() - frame.top())
+        return any(screen.availableGeometry().intersects(title_bar) for screen in QApplication.screens())
 
     def closeEvent(self, event):
         if self.camera:

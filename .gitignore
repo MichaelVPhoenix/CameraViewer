@@ -1,0 +1,16 @@
+# Pictures saved by the app. They show whatever the camera saw, so keep them private.
+camera_frame_*.jpg
+
+# Built program (PyInstaller)
+build/
+dist/
+*.exe
+
+# Python
+.venv/
+__pycache__/
+.pytest_cache/
+
+# Local to one computer
+.idea/
+.claude/settings.local.json

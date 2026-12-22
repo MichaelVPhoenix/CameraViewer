@@ -23,7 +23,7 @@ Designed for ease of use, this tool is ideal for education, presentations, testi
 
 * **Live Video Display**
 
-  * Smooth live video feed with adjustable resolution and FPS.
+  * Smooth live video feed. The app asks the camera for 1280×720 at 30 FPS.
 
 * **Freeze Frame**
 
@@ -36,7 +36,7 @@ Designed for ease of use, this tool is ideal for education, presentations, testi
 
 * **Save Frames**
 
-  * Save the current or frozen frame as a `.jpg` file.
+  * Save the current or frozen frame as a `.jpg` file in the folder the app was started from.
   * Automatically copies saved frames to the clipboard.
 
 * **Fullscreen Mode**
@@ -68,6 +68,45 @@ Designed for ease of use, this tool is ideal for education, presentations, testi
 
 ---
 
+## Development
+
+You need Windows and Python 3.11, the version this was tested with. Run these commands in PowerShell, in the project folder.
+
+Set up once:
+
+```powershell
+py -3.11 -m venv .venv
+.venv\Scripts\python.exe -m pip install -r requirements-dev.txt
+```
+
+Start the app:
+
+```powershell
+.venv\Scripts\python.exe CameraViewer.py
+```
+
+Run the tests. They use a pretend camera, so yours stays off:
+
+```powershell
+.venv\Scripts\python.exe -m pytest
+```
+
+Build `dist\CameraViewer.exe`:
+
+```powershell
+.venv\Scripts\pyinstaller.exe CameraViewer.spec
+```
+
+---
+
+## Documentation
+
+* [Where the project stands](docs/STATUS.md): what works, what is open, what changed lately
+* [Known issues](docs/KNOWN_ISSUES.md): every open and fixed bug
+* [How the code works](docs/ARCHITECTURE.md): for anyone who wants to change it
+
+---
+
 ## License
 
 © 2025 Mykhailo Pozdnikin (Michael Phoenix). All rights reserved.
@@ -79,6 +118,3 @@ Designed for ease of use, this tool is ideal for education, presentations, testi
 ## Contact
 
 For questions or support, contact **Michael Phoenix (Mykhailo Pozdnikin)** at [mshapozdnkn@gmail.com].
-
-
-Do you want me to do that next?
